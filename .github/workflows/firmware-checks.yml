@@ -16,6 +16,8 @@ on:
       - "skills/**"
       - "*.md"
   workflow_dispatch:
+  schedule:
+    - cron: "47 2 * * 1"
 
 permissions:
   contents: read

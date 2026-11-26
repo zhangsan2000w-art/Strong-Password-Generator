@@ -7,13 +7,16 @@
 Two workflows validate pull requests: `.github/workflows/static-checks.yml` and
 `.github/workflows/firmware-checks.yml`. Both run for pull requests, pushes to
 `main`, and manual dispatch; local development and CI share `tools/validate.sh`.
+They also check the latest stable MoonBit toolchain every Monday: static checks
+at 02:17 UTC and firmware checks at 02:47 UTC. Both modes record
+`moon version --all`. Scheduled workflows take effect on the default branch.
 
 ## Workflows
 
 - **Static checks** (`static-checks.yml`): validates English-default bilingual
   Markdown, relative links, full-SHA Actions, issue forms, the dependency lock,
   conflict markers, and likely sensitive data; rejects `moonc` older than
-  0.10.14; then checks, builds, packages, and tests the library, CLI, browser,
+  0.10.22; then checks, builds, packages, and tests the library, CLI, browser,
   independent consumer, and firmware adapter. It also runs `actionlint` and
   Python host tests. It runs on every pull request.
 - **Firmware checks** (`firmware-checks.yml`): runs
@@ -46,6 +49,7 @@ SHA.
 ## Reproduce locally
 
 ```bash
+./tools/validate.sh --portable # library, CLI, browser, public-API consumer
 ./tools/validate.sh --static
 source <path-to-esp-idf-v5.5.3>/export.sh
 ./tools/validate.sh --firmware
@@ -54,3 +58,8 @@ source <path-to-esp-idf-v5.5.3>/export.sh
 Follow the [environment bootstrap](../engineering/environment-setup.md) if ESP-IDF 5.5.3 is
 not installed. Reproduce a CI failure with the same mode locally. Do not
 maintain duplicate validation commands inside the workflow.
+
+On Windows, the complete Native host runtime requires MSVC. Use `--portable`
+for the WasmGC/JavaScript gate without a C compiler; a successful portable run
+does not replace the complete static or firmware gates. See the
+[compatibility record](../engineering/moonbit-compatibility.md).

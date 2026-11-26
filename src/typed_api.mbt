@@ -17,11 +17,12 @@ pub fn RandomSource::next_u32(self : RandomSource) -> UInt {
 
 ///|
 /// Separators supported by the portable passphrase generator.
+#derive(Eq, Debug)
 pub enum PassphraseSeparator {
   Hyphen
   Period
   Underscore
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend PassphraseSeparator with Eq::{not_equal, equal}
@@ -221,13 +222,14 @@ pub fn validate_pin(candidate : String) -> Bool {
 ///|
 /// Password-strength bands based on an entropy estimate measured in tenths of
 /// a bit. The thresholds are presentation aids, not an online-attack promise.
+#derive(Eq, Debug)
 pub enum Strength {
   Unknown
   Weak
   Fair
   Strong
   VeryStrong
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Strength with Eq::{not_equal, equal}

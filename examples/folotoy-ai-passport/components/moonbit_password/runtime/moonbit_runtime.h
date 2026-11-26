@@ -45,6 +45,20 @@
 #define Moonbit_make_static_rc(kind)                                           \
   Moonbit_make_rc_header((kind), MOONBIT_STATIC_RC_COUNT)
 
+// Borrows ptr; null and static/immortal objects are not unique.
+// Generated C uses the inline helper; object backends use the runtime export.
+static inline int32_t moonbit_is_unique_ptr_inlined(void *ptr) {
+  return ptr != 0 && Moonbit_rc_count(Moonbit_object_header(ptr)) == 1;
+}
+
+MOONBIT_EXPORT int32_t moonbit_is_unique_ptr(void *ptr);
+
+// `String::unsafe_substring`: the code units `[start, end)` of `str` as a
+// string. Borrows `str`.
+MOONBIT_EXPORT moonbit_string_t
+moonbit_unsafe_string_substring(moonbit_string_t str, int32_t start,
+                                int32_t end);
+
 #ifdef MOONBIT_RC_BOUND_CHECK
 #define Moonbit_check_rc_count_for_increase(header)                            \
   do {                                                                         \
@@ -266,8 +280,13 @@ void mi_free(void *ptr);
 
 #elif MOONBIT_ALLOCATOR == MOONBIT_ALLOCATOR_SYSTEM
 
+#ifdef MOONBIT_NATIVE_NO_SYS_HEADER
 void *malloc(size_t size);
 void free(void *ptr);
+#else
+#include <stdlib.h>
+#endif
+
 #define MOONBIT_MALLOC_RAW malloc
 #define MOONBIT_FREE_RAW free
 

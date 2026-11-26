@@ -1,6 +1,7 @@
 /.git/
 /.github/
 /_build/
+**/pkg.generated.mbti
 /build/
 /build-*/
 /assets/

@@ -91,10 +91,9 @@ MOONBIT_EXPORT int32_t moonbit_cycle_collection_threshold(void) {
   return moonbit_cycle.chunks > MOONBIT_CYCLE_COLLECT_AT;
 }
 
-static void scan_dead(void *ptr);
+static void propagate_live(void *ptr);
 static void mark_pending(void *ptr);
-static void scan_pending(void *ptr);
-static void collect_dead(void *ptr);
+static void scan_pending(void *ptr, int32_t is_root);
 
 #if MOONBIT_TRIAL_DELETION &&                                      \
     MOONBIT_ALLOCATOR == MOONBIT_ALLOCATOR_MIMALLOC
@@ -159,6 +158,10 @@ MOONBIT_EXPORT void *moonbit_malloc(size_t size) {
   return ptr + 1;
 }
 
+MOONBIT_EXPORT int32_t moonbit_is_unique_ptr(void *ptr) {
+  return moonbit_is_unique_ptr_inlined(ptr);
+}
+
 // The low five RC bits store the block kind and cycle-collection bookkeeping,
 // so changing the logical reference count by one changes the raw word by 32.
 // Runtime hot paths can compare the raw word directly and avoid decoding the
@@ -216,6 +219,11 @@ MOONBIT_EXPORT void moonbit_push_root(void *ptr) {
   moonbit_cycle.root->elems[moonbit_cycle.root->len++] = ptr;
   // Publish the entry before any collection can observe it.
   set_in_root(ptr);
+}
+
+// MachineIR calls this entry point to share the inline helper's collection gate.
+MOONBIT_EXPORT void moonbit_possible_root_noninline(void *ptr) {
+  moonbit_possible_root(ptr);
 }
 
 static void destroy_root_list(root_list *list) {
@@ -352,6 +360,11 @@ static void free_wl_node(struct drop_object_worklist *wl_node) {
 #define MOONBIT_INIT_WL_INDEX(wl, obj) ((wl)->index = 0)
 #define MOONBIT_INIT_WL_COUNT_SET_EXT_HEADER(wl, i) ((wl)->count = i)
 #endif
+
+#define SUBTRACT_MASK ((uintptr_t)0x1)
+#define SUBTRACT_EDGE(e) ((void *)((uintptr_t)(e) | SUBTRACT_MASK))
+#define IS_SUBTRACT_EDGE(e) ((unsigned)((uintptr_t)(e) & SUBTRACT_MASK))
+#define CLEAR_SUBTRACT_EDGE(e) ((void *)((uintptr_t)(e) & ~SUBTRACT_MASK))
 
 static inline
 uint32_t scan_regular_object(
@@ -518,8 +531,15 @@ find_next_object:
    */
   for (uint32_t i = MOONBIT_WL_INDEX(wl_node), count = MOONBIT_WL_COUNT(wl_node); i < count; ++i) {
     obj = wl_node->data[i];
+
+#if MOONBIT_TRIAL_DELETION
+    // skip the non-owning edges after trial deletion
+    if ((!obj) | IS_SUBTRACT_EDGE(obj))
+      continue;
+#else
     if (!obj)
       continue;
+#endif
 
     struct moonbit_object *header = Moonbit_object_header(obj);
     int32_t const rc = header->rc;
@@ -587,10 +607,45 @@ MOONBIT_EXPORT void moonbit_decref(void *ptr) {
   Trial Deletion
  ====================*/
 
+#define RECURSE_DEPTH_LIMIT 128
+static struct {
+  root_list *top;
+  uint32_t recurse_depth;
+} moonbit_deferred = { NULL, 0 };
+
+#define MOONBIT_CAN_RECURSE() (moonbit_deferred.recurse_depth < RECURSE_DEPTH_LIMIT)
+
+static void push_deferred(void *ptr) {
+  root_list *top = moonbit_deferred.top;
+  if (top == NULL || top->len == ROOT_CHUNK_SIZE) {
+    root_list *new_top = (root_list *)malloc(sizeof(root_list));
+    new_top->len = 0;
+    new_top->next = moonbit_deferred.top;
+    moonbit_deferred.top = new_top;
+    top = new_top;
+  }
+  top->elems[top->len++] = ptr;
+}
+
+// Every drained chunk is released, so an empty stack holds no memory once a
+// phase's entry function has popped it dry.
+static void *pop_deferred(void) {
+  root_list *top = moonbit_deferred.top;
+  while (top != NULL && top->len == 0) {
+    moonbit_deferred.top = top->next;
+    free(top);
+    top = moonbit_deferred.top;
+  }
+  if (top == NULL) {
+    return NULL;
+  }
+  return top->elems[--top->len];
+}
+
 static void visit_children_layout(
   void *ptr,
   uint32_t const *layout,
-  void (*visitor)(void *)) {
+  void (*visitor)(void **)) {
   uint32_t const count = layout[1];
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t const ref_field_desc = layout[i + 2];
@@ -604,15 +659,15 @@ static void visit_children_layout(
         visit_children_layout(obj_start, layout, visitor);
       }
     } else {
-      void *child = *(void**)obj_start;
-      if (child) {
+      void **child = (void**)obj_start;
+      if (*child) {
         visitor(child);
       }
     }
   }
 }
 
-static void visit_children(void* ptr, void (*visitor)(void*)) {
+static void visit_children(void* ptr, void (*visitor)(void**)) {
   struct moonbit_object *header = Moonbit_object_header(ptr);
   switch (Moonbit_object_kind(ptr)) {
     case moonbit_BLOCK_KIND_REGULAR: {
@@ -625,8 +680,8 @@ static void visit_children(void* ptr, void (*visitor)(void*)) {
     case moonbit_BLOCK_KIND_REF_ARRAY: {
       uint32_t const len = Moonbit_array_length(ptr);
       for (uint32_t i = 0; i < len; ++i) {
-        void* child = ((void**)ptr)[i];
-        if (child)
+        void** child = (void**)ptr + i;
+        if (*child)
         visitor(child);
       }
       break;
@@ -650,23 +705,46 @@ static void visit_children(void* ptr, void (*visitor)(void*)) {
   }
 }
 
-static void mark_pending_visitor(void *ptr) {
+static void mark_pending_visitor(void **slot) {
+  void *ptr = *slot;
+  // the ptr cannot be tagged
   if (!moonbit_cycle_capable(ptr)) {
     return;
   }
-  MOONBIT_DEC_RC_CNT(ptr);
-  mark_pending(ptr);
+  if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_PENDING)) {
+    // already visited object: mark the non-owning edge
+    MOONBIT_DEC_RC_CNT(ptr);
+    *slot = SUBTRACT_EDGE(ptr);
+  } else {
+    mark_pending(ptr);
+  }
 }
 
 static void mark_pending(void *ptr) {
-  if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_PENDING)) {
-    return;
-  }
   set_cycle_status(ptr, moonbit_CYCLE_STATUS_PENDING);
-  visit_children(ptr, mark_pending_visitor);
+  if (MOONBIT_CAN_RECURSE()) {
+    ++moonbit_deferred.recurse_depth;
+    visit_children(ptr, mark_pending_visitor);
+    --moonbit_deferred.recurse_depth;
+  } else {
+    // the objects in the deferred list are already marked as PENDING
+    // so that they are guaranteed to have one owning edge
+    // and will not be repeatedly visited
+    push_deferred(ptr);
+  }
 }
 
-static void mark_roots(root_list* r) {
+static void mark_pending_entry(void *ptr) {
+  mark_pending(ptr);
+  void *p;
+  while ((p = pop_deferred()) != NULL) {
+    // objects in the deferred list are already marked
+    // so we just visit its children here
+    visit_children(p, mark_pending_visitor);
+  }
+}
+
+static void mark_roots(root_list *r) {
   while (r) {
     for (uint32_t i = 0; i < r->len; ++i) {
       void *ptr = r->elems[i];
@@ -675,7 +753,7 @@ static void mark_roots(root_list* r) {
       }
       if (MOONBIT_CHECK_CYCLE_STATUS(
           ptr, moonbit_CYCLE_STATUS_ACYCLIC_OR_CANDIDATE)) {
-        mark_pending(ptr);
+        mark_pending_entry(ptr);
       } else {
         // 1. there are nodes in [root] that have been visited so they might be
         // PENDING and for this case we no longer consider them in root so that
@@ -694,52 +772,75 @@ static void mark_roots(root_list* r) {
   }
 }
 
-static void scan_dead_first_time_visitor(void *ptr) {
+static void propagate_live_visitor(void **slot) {
+  void *ptr = CLEAR_SUBTRACT_EDGE(*slot);
   if (!moonbit_cycle_capable(ptr)) {
     return;
   }
-  MOONBIT_INC_RC_CNT(ptr);
-  if (!MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_LIVE)) {
-    scan_dead(ptr);
+  if (IS_SUBTRACT_EDGE(*slot)) {
+    // the state is modified so we restore it here
+    *slot = ptr;
+    MOONBIT_INC_RC_CNT(ptr);
+  }
+  propagate_live(ptr);
+}
+
+static void propagate_live(void *ptr) {
+  if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_LIVE)) {
+    return;
+  }
+  set_cycle_status(ptr, moonbit_CYCLE_STATUS_LIVE);
+  if (MOONBIT_CAN_RECURSE()) {
+    ++moonbit_deferred.recurse_depth;
+    visit_children(ptr, propagate_live_visitor);
+    --moonbit_deferred.recurse_depth;
+  } else {
+    push_deferred(ptr);
   }
 }
 
-static void scan_dead_second_time_visitor(void *ptr) {
+static void scan_pending_visitor(void **slot) {
+  void *ptr = CLEAR_SUBTRACT_EDGE(*slot);
   if (!moonbit_cycle_capable(ptr)) {
     return;
   }
-  if (!MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_LIVE)) {
-    scan_dead(ptr);
-  }
-}
-
-static void scan_dead(void *ptr) {
-  if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_PENDING)) {
-    set_cycle_status(ptr, moonbit_CYCLE_STATUS_LIVE);
-    visit_children(ptr, scan_dead_first_time_visitor);
-  } else if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_DEAD)) {
-    set_cycle_status(ptr, moonbit_CYCLE_STATUS_LIVE);
-    visit_children(ptr, scan_dead_second_time_visitor);
-  }
-}
-
-static void scan_pending_visitor(void *ptr) {
-  if (!moonbit_cycle_capable(ptr)) {
+  if (IS_SUBTRACT_EDGE(*slot)) {
+    // no need to visit the non-owning edge
     return;
   }
-  scan_pending(ptr);
-  MOONBIT_INC_RC_CNT(ptr);
+  scan_pending(ptr, 0);
 }
 
-static void scan_pending(void *ptr) {
+static void scan_pending(void *ptr, int32_t is_root) {
   if (!MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_PENDING)) {
     return;
   }
-  if (Moonbit_rc_count(Moonbit_object_header(ptr)) == 0) {
+  // a root node is dead if rc is 0 because it has no owning edge
+  // other node is dead if rc is 1 because it has one owning edge
+  int32_t dead_rc_count = is_root ? 0 : 1;
+  if (Moonbit_rc_count(Moonbit_object_header(ptr)) == dead_rc_count) {
     set_cycle_status(ptr, moonbit_CYCLE_STATUS_DEAD);
-    visit_children(ptr, scan_pending_visitor);
+    if (MOONBIT_CAN_RECURSE()) {
+      ++moonbit_deferred.recurse_depth;
+      visit_children(ptr, scan_pending_visitor);
+      --moonbit_deferred.recurse_depth;
+    } else {
+      push_deferred(ptr);
+    }
   } else {
-    scan_dead(ptr);
+    propagate_live(ptr);
+  }
+}
+
+static void scan_pending_entry(void *ptr) {
+  scan_pending(ptr, 1);
+  void *p;
+  while((p = pop_deferred()) != NULL) {
+    if (MOONBIT_CHECK_CYCLE_STATUS(p, moonbit_CYCLE_STATUS_LIVE)) {
+      visit_children(p, propagate_live_visitor);
+    } else {
+      visit_children(p, scan_pending_visitor);
+    }
   }
 }
 
@@ -747,40 +848,10 @@ static void scan_roots(root_list* r) {
   while (r) {
     for (uint32_t i = 0; i < r->len; ++i) {
       if (r->elems[i]) {
-        scan_pending(r->elems[i]);
+        scan_pending_entry(r->elems[i]);
       }
     }
     r = r->next;
-  }
-}
-
-static void collect_dead_visitor(void *ptr) {
-  if (moonbit_cycle_capable(ptr)) {
-    if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_DEAD)) {
-      MOONBIT_DEC_RC_CNT(ptr);
-      collect_dead(ptr);
-    } else if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_PENDING)) {
-      MOONBIT_DEC_RC_CNT(ptr);
-      if (Moonbit_rc_count(Moonbit_object_header(ptr)) == 0) {
-        free_object(ptr);
-      }
-    } else {
-      moonbit_decref(ptr);
-    }
-  } else {
-    moonbit_decref(ptr);
-  }
-}
-
-static void collect_dead(void *ptr) {
-  MOONBIT_INC_RC_CNT(ptr);
-
-  set_cycle_status(ptr, moonbit_CYCLE_STATUS_PENDING);
-  visit_children(ptr, collect_dead_visitor);
-
-  MOONBIT_DEC_RC_CNT(ptr);
-  if (Moonbit_rc_count(Moonbit_object_header(ptr)) == 0) {
-    free_object(ptr);
   }
 }
 
@@ -792,7 +863,7 @@ static void collect_roots(root_list *r) {
         r->elems[i] = NULL;
         if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_DEAD)) {
           clear_in_root(ptr);
-          collect_dead(ptr);
+          moonbit_drop_object(ptr);
         } else if (MOONBIT_CHECK_CYCLE_STATUS(ptr, moonbit_CYCLE_STATUS_ACYCLIC_OR_CANDIDATE)) {
           // the object is decref-ed by not freed and because its in_root bit is
           // set, it's not added to the new so here move the object to the new root
@@ -1004,6 +1075,25 @@ MOONBIT_EXPORT moonbit_string_t moonbit_make_string_raw(int32_t len) {
     len
   );
   result[len] = 0;
+  return result;
+}
+
+// A range that covers the whole of `str` returns `str` itself, as the MoonBit
+// definition does.
+MOONBIT_EXPORT moonbit_string_t
+moonbit_unsafe_string_substring(moonbit_string_t str, int32_t start,
+                                int32_t end) {
+  int32_t str_len = Moonbit_array_length(str);
+  if (start < 0 || end < start || end > str_len) {
+    moonbit_panic();
+  }
+  if (start == 0 && end == str_len) {
+    moonbit_incref(str);
+    return str;
+  }
+  int32_t len = end - start;
+  moonbit_string_t result = moonbit_make_string_raw(len);
+  memcpy(result, str + start, (size_t)len * sizeof(uint16_t));
   return result;
 }
 
@@ -1451,8 +1541,7 @@ MOONBIT_EXPORT void *moonbit_make_ref_valtype_array_raw(int32_t len,
     return moonbit_empty_ref_valtype_array;
   // the extra header is 4-byte but we allocate extra 8-byte for better
   // alignment
-  size_t const total_size =
-      len * valtype_size + sizeof(struct moonbit_object) + sizeof(void *);
+  size_t const total_size = len * valtype_size + sizeof(struct moonbit_valtype_array_header);
   struct moonbit_object *obj = (struct moonbit_object *)MOONBIT_MALLOC_RAW(total_size);
   *(uint64_t *)obj = (uint64_t)layout_meta;
   obj = (struct moonbit_object *)(((uint64_t *)obj) + 1);

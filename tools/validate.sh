@@ -18,20 +18,19 @@ if [[ -z "${python_bin}" ]]; then
 fi
 
 usage() {
-    echo "Usage: $0 [--all|--static|--firmware]" >&2
+    echo "Usage: $0 [--all|--portable|--static|--firmware]" >&2
 }
 
-run_static_checks() {
-    local actionlint_bin
-
+run_portable_checks() {
     "${python_bin}" tools/check_repo.py
 
     if ! command -v moon >/dev/null 2>&1; then
         echo "ERROR: moon is not available; install the MoonBit toolchain first." >&2
         return 1
     fi
+    moon version --all
     "${python_bin}" tools/check_moonc_version.py
-    MOONBIT_NEW_NATIVE=0 moon -C "${firmware_root}/moonbit" check --target native --deny-warn
+    moon check --target wasm-gc --deny-warn
     moon test \
         -p zhangsan2000w-art/moonbit-securegen \
         --target wasm-gc --release --deny-warn
@@ -62,6 +61,14 @@ run_static_checks() {
         printf '%s\n' "${package_files}" >&2
         return 1
     fi
+    echo "Portable library and application checks: PASS"
+}
+
+run_static_checks() {
+    local actionlint_bin
+
+    run_portable_checks
+    MOONBIT_NEW_NATIVE=0 moon -C "${firmware_root}/moonbit" check --target native --deny-warn
     MOONBIT_NEW_NATIVE=0 moon -C "${firmware_root}/moonbit" test --target native --release
 
     actionlint_bin="${ACTIONLINT_BIN:-}"
@@ -89,6 +96,9 @@ run_firmware_checks() (
         echo "ERROR: idf.py is not available; activate ESP-IDF 5.5.3 first." >&2
         return 1
     fi
+
+    moon version --all
+    "${python_bin}" "${repo_root}/tools/check_moonc_version.py"
 
     if [[ "${IDF_NO_CCACHE:-0}" == "1" ]]; then
         idf_args+=(--no-ccache)
@@ -119,6 +129,9 @@ case "${mode}" in
         ;;
     --static)
         run_static_checks
+        ;;
+    --portable)
+        run_portable_checks
         ;;
     --firmware)
         run_firmware_checks

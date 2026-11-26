@@ -7,11 +7,14 @@
 两个工作流验证 PR：`.github/workflows/static-checks.yml` 与
 `.github/workflows/firmware-checks.yml`。两者都在 Pull Request、`main` push 和手动触发时运行，
 与本地共用 `tools/validate.sh`。
+两个工作流还会每周一检查最新稳定版 MoonBit：static 为 UTC 02:17，firmware 为
+UTC 02:47（北京时间 10:17、10:47）。两种模式均记录 `moon version --all`。
+定时工作流在默认分支生效。
 
 ## 工作流
 
 - **Static checks**（`static-checks.yml`）：校验英文默认双语 Markdown、相对链接、GitHub Action
-  完整 SHA、Issue Form 基本结构、依赖锁文件、冲突标记和疑似敏感信息；拒绝低于 0.10.14 的
+  完整 SHA、Issue Form 基本结构、依赖锁文件、冲突标记和疑似敏感信息；拒绝低于 0.10.22 的
   `moonc`；随后检查、构建、打包并测试核心库、CLI、浏览器、独立 consumer 与固件适配层，
   同时运行 `actionlint` 和 Python host tests。它在每个 pull request 上运行。
 - **Firmware checks**（`firmware-checks.yml`）：在全新隔离的构建/配置目录中，使用 ESP-IDF 5.5.3 /
@@ -37,6 +40,7 @@
 ## 本地复现
 
 ```bash
+./tools/validate.sh --portable # 核心库、CLI、浏览器、公开 API consumer
 ./tools/validate.sh --static
 source <ESP-IDF-v5.5.3-路径>/export.sh
 ./tools/validate.sh --firmware
@@ -44,3 +48,7 @@ source <ESP-IDF-v5.5.3-路径>/export.sh
 
 未安装 ESP-IDF 5.5.3 时先按[环境引导](../engineering/environment-setup.zh_CN.md)搭建。CI
 失败应先在本地运行相同模式。不要在 workflow 中复制另一套构建或校验命令。
+
+Windows 上的完整 Native 主机运行时需要 MSVC。无需 C 编译器时可使用 `--portable`
+运行 WasmGC/JavaScript 门禁；可移植验证通过不等于完整静态门禁或固件门禁通过。
+详见[兼容性记录](../engineering/moonbit-compatibility.zh_CN.md)。

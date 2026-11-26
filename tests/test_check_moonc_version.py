@@ -29,7 +29,9 @@ class MooncVersionTest(unittest.TestCase):
 
     def test_enforces_minimum_without_lexicographic_comparison(self) -> None:
         self.assertFalse(VERSION.is_supported((0, 10, 12)))
-        self.assertTrue(VERSION.is_supported((0, 10, 14)))
+        self.assertFalse(VERSION.is_supported((0, 10, 14)))
+        self.assertFalse(VERSION.is_supported((0, 10, 21)))
+        self.assertTrue(VERSION.is_supported((0, 10, 22)))
         self.assertTrue(VERSION.is_supported((0, 11, 0)))
 
     def test_rejects_unrecognized_output(self) -> None:

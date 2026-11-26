@@ -22,10 +22,10 @@ def moon_home(moonc: Path) -> Path:
     return moonc.resolve().parent.parent
 
 
-def run(command: list[str]) -> None:
+def run(command: list[str], *, cwd: Path | None = None) -> None:
     rendered = " ".join(command)
     print(f"[moonbit-codegen] {rendered}")
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, cwd=cwd)
 
 
 def main() -> int:
@@ -45,8 +45,18 @@ def main() -> int:
     moonc = Path(moonc_found)
     home = moon_home(moonc)
     bundle = home / "lib" / "core" / "_build" / "native" / "release" / "bundle"
-    required = [bundle / "prelude" / "prelude.mi", bundle / "abort" / "abort.core", bundle / "core.core"]
+    # Current toolchains ship one .core per standard-library package rather
+    # than a monolithic core.core. Link the bundled packages and let moonc
+    # eliminate definitions unreachable from the exported firmware API.
+    standard_cores = sorted(bundle.rglob("*.core"))
+    required = [
+        bundle / "prelude" / "prelude.mi",
+        bundle / "builtin" / "builtin.mi",
+        bundle / "debug" / "debug.mi",
+    ]
     missing = [str(path) for path in required if not path.is_file()]
+    if not standard_cores:
+        missing.append(str(bundle / "**" / "*.core"))
     if missing:
         print("error: MoonBit native standard library is incomplete: " + ", ".join(missing), file=sys.stderr)
         return 2
@@ -79,6 +89,8 @@ def main() -> int:
         "-pkg-type", "library",
         "-std-path", str(bundle),
         "-i", f"{bundle / 'prelude' / 'prelude.mi'}:prelude",
+        "-i", f"{bundle / 'builtin' / 'builtin.mi'}:moonbitlang/core/builtin",
+        "-i", f"{bundle / 'debug' / 'debug.mi'}:debug",
         "-pkg-sources", f"{SECUREGEN_PACKAGE}:{securegen_dir}",
         "-target", "native",
         "-workspace-path", str(source_dir),
@@ -90,6 +102,7 @@ def main() -> int:
         "-pkg-type", "foreign_library",
         "-std-path", str(bundle),
         "-i", f"{bundle / 'prelude' / 'prelude.mi'}:prelude",
+        "-i", f"{bundle / 'builtin' / 'builtin.mi'}:moonbitlang/core/builtin",
         "-i", f"{securegen_mi}:securegen",
         "-pkg-sources", f"{PACKAGE}:{source_dir}",
         "-pkg-sources", f"{SECUREGEN_PACKAGE}:{securegen_dir}",
@@ -98,8 +111,7 @@ def main() -> int:
     ])
     run([
         str(moonc), "link-core",
-        str(bundle / "abort" / "abort.core"),
-        str(bundle / "core.core"),
+        *[str(path.relative_to(bundle)) for path in standard_cores],
         str(securegen_core),
         str(core),
         "-main", PACKAGE,
@@ -109,7 +121,7 @@ def main() -> int:
         "-pkg-sources", f"{SECUREGEN_PACKAGE}:{securegen_dir}",
         "-pkg-sources", f"moonbitlang/core:{home / 'lib' / 'core'}",
         "-target", "native",
-    ])
+    ], cwd=bundle)
     core.unlink(missing_ok=True)
     core.with_suffix(".mi").unlink(missing_ok=True)
     securegen_core.unlink(missing_ok=True)

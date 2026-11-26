@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject MoonBit compilers older than the competition baseline."""
+"""Reject MoonBit compilers older than the maintained source baseline."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-MINIMUM_VERSION = (0, 10, 14)
+MINIMUM_VERSION = (0, 10, 22)
 VERSION_RE = re.compile(r"\bv?(\d+)\.(\d+)\.(\d+)(?:[+-][0-9A-Za-z.-]+)?\b")
 
 

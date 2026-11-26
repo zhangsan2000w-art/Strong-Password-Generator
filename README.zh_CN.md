@@ -22,7 +22,7 @@ moon run src/cmd/securegen --target js --release -- --profile strict --length 24
 
 ## 安装与使用
 
-请使用 `moonc` 0.10.14 或更高版本。在新建或现有 MoonBit 项目中添加已发布模块：
+当前源码要求 `moonc` 0.10.22 或更高版本。在新建或现有 MoonBit 项目中添加已发布模块：
 
 ```bash
 moon add zhangsan2000w-art/moonbit-securegen
@@ -101,7 +101,7 @@ ESP-IDF、LVGL、BLE 或 FoloToy 代码。
 
 ## MoonBit 主体实现
 
-当前仓库有 5,228 行物理生产 `.mbt` 与 2,970 行 MoonBit 测试与应用代码，共 8,198 行，分布在 46 个纳入版本管理的 MoonBit 文件中。排除测试、应用、空行和注释后，生产 MoonBit 有效代码为 3,821 行：根库 775 行，固件适配层 3,046 行。`tools/check_repo.py` 会同时扫描根库与固件适配层，并独立检查生产实现不少于 1,000 有效行；测试与应用不能用于凑这个门槛。
+当前仓库有 5,230 行物理生产 `.mbt` 与 2,970 行 MoonBit 测试与应用代码，共 8,200 行，分布在 46 个纳入版本管理的 MoonBit 文件中。排除测试、应用、空行和注释后，生产 MoonBit 有效代码为 3,823 行：根库 777 行，固件适配层 3,046 行。`tools/check_repo.py` 会同时扫描根库与固件适配层，并独立检查生产实现不少于 1,000 有效行；测试与应用不能用于凑这个门槛。
 
 有效生产行数可用
 `python tools/check_repo.py` 复核，各测试套件的用例数见[测试](#测试)小节的
@@ -135,7 +135,7 @@ C 只保留 ESP-IDF/BSP 初始化、LVGL 控件绘制、I2C 原始读数、FreeR
 ## 工具链
 
 - ESP-IDF 5.5.3，目标为 `esp32c3`
-- `moonc` 0.10.14 或更高版本，并支持 native/C 后端；`moon` 与 `moonc`
+- `moonc` 0.10.22 或更高版本，并支持 native/C 后端；`moon` 与 `moonc`
   位于 `PATH`
 - Python 3
 
@@ -146,10 +146,23 @@ C 只保留 ESP-IDF/BSP 初始化、LVGL 控件绘制、I2C 原始读数、FreeR
 `moonbit_password` ESP-IDF 组件。生成的 C 是构建产物，不进入 Git。
 
 GitHub Actions 安装 MoonBit 的 `latest` 稳定通道，因为官方 CDN 不保证带日期的
-CLI 历史包长期可下载。最低版本门禁可避免 `latest` 意外解析到低于大赛要求的版本，
+CLI 历史包长期可下载。最低版本门禁可避免 `latest` 意外解析到低于当前源码要求的版本，
 每次运行也会打印实际工具版本。
 
+最近一次兼容性检查日期为 2026-11-26，使用 `moonc 0.10.22+124d61d05` 与
+`moon 0.1.20261119`。验证结果、运行时来源及平台限制见
+[兼容性记录](docs/development/engineering/moonbit-compatibility.zh_CN.md)。
+Windows Native 主机测试需要 MSVC，MinGW 无法构建当前完整 MoonBit 运行时；
+WasmGC/JavaScript 消费者无需 C 编译器。ESP32-C3 固件使用独立的 ESP-IDF
+RISC-V 编译器和随项目保存的嵌入式运行时。
+
 ## 测试
+
+无需安装 ESP-IDF 或 C 编译器，即可验证可移植库与应用示例：
+
+```bash
+./tools/validate.sh --portable
+```
 
 运行完整静态检查和主机测试：
 
@@ -242,9 +255,11 @@ python -m esptool --chip esp32c3 --baud 460800 \
 
 ## 验证状态
 
-当前代码定义了 139 项 MoonBit 测试，本机逐套件运行全部通过：可移植根库 12 项
-（WasmGC 与 JavaScript）、CLI 3 项、浏览器命令 2 项、独立模块消费者 2 项、固件
-适配层 120 项（Native）。CI 会拒绝低于 0.10.14 的 `moonc`，
+当前代码定义了 139 项 MoonBit 测试：可移植根库 12 项、CLI 3 项、浏览器命令 2 项、
+独立模块消费者 2 项、固件适配层 120 项。
+[2026-11-26 兼容性记录](docs/development/engineering/moonbit-compatibility.zh_CN.md)
+分别说明本次可移植验证、补充 Native 测试及 Windows MSVC 环境限制。
+CI 会拒绝低于 0.10.22 的 `moonc`，
 执行仓库与发布包边界检查，运行可移植库、CLI、浏览器、跨包、固件适配层及
 25 项 Python 测试（固件布局 11 项、截屏转换 11 项、编译器版本门禁 3 项），并构建和校验合并后的 ESP-IDF 镜像。
 

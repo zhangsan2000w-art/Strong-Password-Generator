@@ -25,7 +25,7 @@ moon run src/cmd/securegen --target js --release -- --profile strict --length 24
 
 ## Install and use
 
-Use MoonBit with `moonc` 0.10.14 or newer. Add the published module to a new or
+This checkout requires `moonc` 0.10.22 or newer. Add the published module to a new or
 existing MoonBit project:
 
 ```bash
@@ -111,7 +111,7 @@ share the same engine without depending on ESP-IDF, LVGL, BLE, or FoloToy code.
 
 ## MoonBit-first implementation
 
-The repository now contains 5,228 physical production `.mbt` lines and 2,970 MoonBit test and application lines, 8,198 in total across 46 tracked MoonBit files. Excluding tests, applications, blank lines, and comments leaves 3,821 effective production MoonBit lines: 775 in the root library and 3,046 in the firmware adapter. `tools/check_repo.py` scans both the root library and firmware adapter and independently enforces at least 1,000 effective production lines; tests and applications cannot satisfy that gate.
+The repository now contains 5,230 physical production `.mbt` lines and 2,970 MoonBit test and application lines, 8,200 in total across 46 tracked MoonBit files. Excluding tests, applications, blank lines, and comments leaves 3,823 effective production MoonBit lines: 777 in the root library and 3,046 in the firmware adapter. `tools/check_repo.py` scans both the root library and firmware adapter and independently enforces at least 1,000 effective production lines; tests and applications cannot satisfy that gate.
 
 Re-run `python tools/check_repo.py` for the effective production line count,
 the `moon test` commands in [Test](#test) for the per-suite test totals, and
@@ -145,7 +145,7 @@ This repository adds the MoonBit-based password generator, product logic, intera
 ## Toolchains
 
 - ESP-IDF 5.5.3, target `esp32c3`
-- MoonBit with `moonc` 0.10.14 or newer and the native/C backend (`moon` and
+- MoonBit with `moonc` 0.10.22 or newer and the native/C backend (`moon` and
   `moonc` on `PATH`)
 - Python 3
 
@@ -159,9 +159,23 @@ Generated C is a build artifact and is not committed.
 GitHub Actions installs MoonBit's `latest` stable channel because dated CLI
 bundles are not guaranteed to remain downloadable from the official CDN. The
 minimum-version gate prevents `latest` from silently resolving below the
-competition baseline, and each run prints its exact tool versions.
+maintained source baseline, and each run prints its exact tool versions.
+
+The latest compatibility check used `moonc 0.10.22+124d61d05` and
+`moon 0.1.20261119` on 2026-11-26. See the
+[compatibility record](docs/development/engineering/moonbit-compatibility.md)
+for results, runtime provenance, and platform limitations. Windows Native
+host tests need MSVC; MinGW cannot build the complete current MoonBit runtime.
+WasmGC/JavaScript consumers do not need a C compiler. The ESP32-C3 firmware
+uses the separate ESP-IDF RISC-V compiler and bundled embedded runtime.
 
 ## Test
+
+Validate the portable library and application examples without ESP-IDF or a C compiler:
+
+```bash
+./tools/validate.sh --portable
+```
 
 Run the full static and host-test gate:
 
@@ -255,11 +269,12 @@ Flashing the merged image at `0x0` can reset the NVS region. After initial provi
 
 ## Verification status
 
-The current tree defines 139 MoonBit tests, and every suite passes when run on
-this machine: 12 in the portable root library (WasmGC and JavaScript), 3 in the
-CLI, 2 in the browser command, 2 in the separate-module consumer, and 120 in the
-firmware adapter (Native). CI rejects `moonc` older than
-0.10.14, runs repository and package-boundary checks, executes the portable
+The current tree defines 139 MoonBit tests: 12 in the portable root library,
+3 in the CLI, 2 in the browser command, 2 in the separate-module consumer, and
+120 in the firmware adapter. The [2026-11-26 compatibility record](docs/development/engineering/moonbit-compatibility.md)
+distinguishes current portable results, supplemental Native tests, and the
+Windows MSVC limitation. CI rejects `moonc` older than
+0.10.22, runs repository and package-boundary checks, executes the portable
 library, CLI, browser, cross-package, firmware-adapter, and 25 Python tests (11
 firmware-layout, 11 screenshot conversion, 3 compiler-version gate), and
 builds and verifies the merged ESP-IDF image.
